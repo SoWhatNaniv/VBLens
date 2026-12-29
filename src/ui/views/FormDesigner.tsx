@@ -43,7 +43,7 @@ const keyOf = (c: FormControlView) => (c.index !== undefined ? `${c.name}(${c.in
 export function FormDesigner({ form, selected, onSelect, onOpenHandler }: DesignerProps) {
   const [zoom, setZoom] = useState(1);
   const [hover, setHover] = useState<string | undefined>();
-  const [showHidden, setShowHidden] = useState(true);
+  const [showHidden, setShowHidden] = useState(false);
   const [showNames, setShowNames] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | undefined>();
   const root = form.root;
@@ -78,14 +78,10 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
   const menus = root.children.filter(c => short(c.className) === 'Menu');
   const ctrls = root.children.filter(c => short(c.className) !== 'Menu');
   const rtl = root.rtl;
-  const scaleOf = (c: FormControlView, inherited: number) => {
-    const sm = num(c, 'ScaleMode');
-    if (sm === 3) return 1; // pixels
-    if (sm === 1) return 1 / 15;
-    if (sm === 0 && c.clientWidth) { const sw = num(c, 'ScaleWidth'); if (sw) return (c.clientWidth / 15) / sw; }
-    return sm === undefined ? inherited : 1 / 15;
-  };
-  const rootScale = scaleOf(root, 1 / 15);
+  // VB6 compiled binary form streams ALWAYS store control Left/Top/Width/Height
+  // and Line X1/Y1/X2/Y2 in twips (15 twips = 1 px at 96 DPI), regardless of
+  // the container's ScaleMode property (e.g. ScaleMode = 3 / vbPixels).
+  const rootScale = 1 / 15;
   const W = Math.max(120, Math.round((root.clientWidth ?? 4800) / 15));
   const H = Math.max(60, Math.round((root.clientHeight ?? 3600) / 15));
   const tray: FormControlView[] = [];
@@ -120,7 +116,10 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
     const label = c.caption ?? '';
     const align = c.alignment === 1 ? (crtl ? 'left' : 'right') : c.alignment === 2 ? 'center' : crtl ? 'right' : 'left';
     let kids: React.ReactNode = null;
-    const inner = (sc: number) => c.children.map(ch => renderCtl(ch, sc, w));
+    // VB6 binary form streams store sibling controls in front-to-back Z-order
+    // (first child is on top). Reverse so later DOM siblings paint on top.
+    const inner = (sc: number) => [...c.children].reverse().map(ch => renderCtl(ch, sc, w));
+    const flatBorder = num(c, 'Appearance') === 0;
     switch (cls) {
       case 'CommandButton':
         cn += ' button';
@@ -133,6 +132,7 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
         style.background = vbColor(c.backColor, '#fff');
         style.textAlign = align as 'left';
         if (num(c, 'BorderStyle') === 0) style.boxShadow = 'none';
+        else if (flatBorder) { style.boxShadow = 'none'; style.border = '1px solid #000'; }
         body = c.text ?? '';
         if (prop(c, 'MultiLine')?.startsWith('-1')) style.whiteSpace = 'pre-wrap';
         break;
@@ -141,39 +141,57 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
         cn += ' label';
         style.background = num(c, 'BackStyle') === 0 ? 'transparent' : vbColor(c.backColor, '#d4d0c8');
         style.textAlign = align as 'left';
-        if (num(c, 'BorderStyle') === 1) style.boxShadow = 'inset 1px 1px #808080, inset -1px -1px #fff';
+        if (num(c, 'BorderStyle') === 1) {
+          if (flatBorder) style.border = '1px solid #000';
+          else style.boxShadow = 'inset 1px 1px #808080, inset -1px -1px #fff';
+        }
         body = accel(label);
         break;
       case 'Frame':
         cn += ' frame';
         style.background = vbColor(c.backColor, '#d4d0c8');
+        if (num(c, 'BorderStyle') === 0) { style.border = 'none'; style.boxShadow = 'none'; }
         body = label ? <span className="cap" style={{ [crtl ? 'right' : 'left']: 8, left: crtl ? 'auto' : 8 }}>{accel(label)}</span> : null;
         kids = inner(scale);
         break;
-      case 'CheckBox': case 'OptionButton':
-        cn += cls === 'CheckBox' ? ' check' : ' option';
-        style.background = vbColor(c.backColor, '#d4d0c8');
-        body = <><i>{c.value === 1 || c.checked ? (cls === 'CheckBox' ? '✓' : '●') : ''}</i><span style={{ flex: 1, textAlign: align as 'left' }}>{accel(label)}</span></>;
+      case 'CheckBox': case 'OptionButton': {
+        const graphical = num(c, 'Style') === 1;
+        if (graphical) {
+          cn += ' button';
+          style.background = vbColor(c.backColor, '#d4d0c8');
+          if (c.value === 1 || c.checked) style.boxShadow = 'inset 1px 1px #404040, inset -1px -1px #fff, inset 2px 2px #808080';
+          body = <>{pics.Picture && <img src={pics.Picture} alt="" style={{ maxHeight: '70%', maxWidth: '90%' }} />}<span>{accel(label)}</span></>;
+          if (pics.Picture) style.flexDirection = 'column';
+        } else {
+          cn += cls === 'CheckBox' ? ' check' : ' option';
+          style.background = c.backColor !== undefined ? vbColor(c.backColor, 'transparent') : 'transparent';
+          if (c.alignment === 1) style.flexDirection = 'row-reverse';
+          body = <><i>{c.value === 1 || c.checked ? (cls === 'CheckBox' ? '✓' : '●') : ''}</i><span style={{ flex: 1, textAlign: align as 'left' }}>{accel(label)}</span></>;
+        }
         break;
+      }
       case 'ComboBox':
         cn += ' combo';
         style.background = vbColor(c.backColor, '#fff');
+        if (flatBorder) { style.boxShadow = 'none'; style.border = '1px solid #000'; }
         h = Math.max(h, 21); style.height = 21;
         body = c.text ?? c.list?.[0] ?? '';
         break;
       case 'ListBox':
         cn += ' list';
         style.background = vbColor(c.backColor, '#fff');
+        if (flatBorder) { style.boxShadow = 'none'; style.border = '1px solid #000'; }
         body = (c.list ?? []).map((t, i) => <div key={i}>{t}</div>);
         break;
       case 'PictureBox':
         cn += ' pic';
         style.background = vbColor(c.backColor, '#d4d0c8');
         if (num(c, 'BorderStyle') === 0) style.boxShadow = 'none';
+        else if (flatBorder) { style.boxShadow = 'none'; style.border = '1px solid #000'; }
         if (num(c, 'Align') === 1) { style.left = 0; style.top = 0; style.width = '100%'; }
         if (num(c, 'Align') === 2) { style.left = 0; style.top = 'auto'; style.bottom = 0; style.width = '100%'; }
         body = pics.Picture ? <img src={pics.Picture} alt="" /> : null;
-        kids = inner(scaleOf(c, scale));
+        kids = inner(scale);
         break;
       case 'Image':
         cn += ' img';
@@ -202,11 +220,57 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
         break;
       default:
         if (c.typeCode === 0xff || cls.includes('.')) {
-          cn += ' activex';
-          body = <div><b style={{ display: 'block', fontSize: 11 }}>{c.name}</b><span style={{ opacity: 0.75 }}>{c.className}</span></div>;
-          style.fontFamily = undefined; style.fontSize = undefined; style.direction = undefined;
+          const shortAx = cls.split('.').pop() ?? cls;
           if (num(c, 'Align') === 1) { style.left = 0; style.top = 0; style.width = '100%'; }
-          if (c.children.length) { kids = inner(scale); body = <div className="axname">{c.name} <span style={{ opacity: 0.7 }}>{c.className}</span></div>; cn += ' container'; }
+          if (num(c, 'Align') === 2) { style.left = 0; style.top = 'auto'; style.bottom = 0; style.width = '100%'; }
+          if (/ListView/i.test(shortAx)) {
+            cn += ' ax-lv';
+            body = <>
+              <div className="ax-lv-hdr"><span>Column 1</span><span>Column 2</span><span>Column 3</span></div>
+              <div className="ax-lv-body"><span className="ax-tag">{c.name}</span></div>
+            </>;
+          } else if (/TreeView/i.test(shortAx)) {
+            cn += ' ax-tv';
+            body = <div className="ax-tv-body">
+              <div className="ax-tv-node">⊟ {c.name}</div>
+              <div className="ax-tv-node sub">├─ Item 1</div>
+              <div className="ax-tv-node sub">└─ Item 2</div>
+            </div>;
+          } else if (/ProgressBar/i.test(shortAx)) {
+            cn += ' ax-pb';
+            body = <div className="ax-pb-fill" />;
+          } else if (/TabStrip|SSTab/i.test(shortAx)) {
+            cn += ' ax-tab';
+            if (c.children.length) kids = inner(scale);
+            body = <>
+              <div className="ax-tab-bar"><span className="act">Tab 1</span><span>Tab 2</span><span>Tab 3</span></div>
+              <div className="ax-tab-pane">{!c.children.length && <span className="ax-tag">{c.name}</span>}</div>
+            </>;
+          } else if (/StatusBar/i.test(shortAx)) {
+            cn += ' ax-sb';
+            body = <><span>{c.name}</span><span className="ax-sb-grip">◢</span></>;
+          } else if (/Toolbar/i.test(shortAx)) {
+            cn += ' ax-tb';
+            body = <><span className="ax-tb-btn" /><span className="ax-tb-btn" /><span className="ax-tb-sep" /><span className="ax-tb-btn" /><span className="ax-tag">{c.name}</span></>;
+          } else if (/Slider/i.test(shortAx)) {
+            cn += ' ax-sl';
+            body = <><div className="ax-sl-track" /><div className="ax-sl-thumb" /></>;
+          } else if (/RichTextBox/i.test(shortAx)) {
+            cn += ' text';
+            style.background = vbColor(c.backColor, '#fff');
+            body = <span className="ax-tag">{c.name}</span>;
+          } else if (/Grid/i.test(shortAx)) {
+            cn += ' ax-lv';
+            body = <>
+              <div className="ax-lv-hdr"><span>#</span><span>Col 1</span><span>Col 2</span></div>
+              <div className="ax-lv-body"><span className="ax-tag">{c.name}</span></div>
+            </>;
+          } else {
+            cn += ' activex';
+            body = <div><b style={{ display: 'block', fontSize: 11 }}>{c.name}</b><span style={{ opacity: 0.75 }}>{c.className}</span></div>;
+            style.fontFamily = undefined; style.fontSize = undefined; style.direction = undefined;
+            if (c.children.length) { kids = inner(scale); body = <div className="axname">{c.name} <span style={{ opacity: 0.7 }}>{c.className}</span></div>; cn += ' container'; }
+          }
         } else { cn += ' label'; body = label || cls; }
     }
     if (k === selected) cn += ' selc';
@@ -227,7 +291,13 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
     );
   };
 
-  const client = ctrls.map(c => renderCtl(c, rootScale, W));
+  // Render top-level controls in reverse order (VB6 stores siblings front-to-back)
+  const client = [...ctrls].reverse().map(c => renderCtl(c, rootScale, W));
+  const visibleMenus = menus.filter(m => showHidden || m.visible !== false);
+  const hiddenMenuCount = menus.length - visibleMenus.length;
+  const controlBox = !prop(root, 'ControlBox')?.startsWith('0');
+  const minButton = !prop(root, 'MinButton')?.startsWith('0');
+  const maxButton = !prop(root, 'MaxButton')?.startsWith('0');
   const formEvents = root.events;
   const title = root.caption ?? form.name;
   const icon = urls.get(root)?.Icon;
@@ -263,6 +333,7 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
         <span>{W}×{H}px</span>
         {rtl && <span className="chip amber">RTL</span>}
         <span className="chip cyan">{form.codepage}</span>
+        {hiddenMenuCount > 0 && <span className="chip">{hiddenMenuCount} popup menu{hiddenMenuCount > 1 ? 's' : ''}</span>}
         <div className="spacer" />
         <label className="tog"><input type="checkbox" checked={showNames} onChange={e => setShowNames(e.target.checked)} /> Names</label>
         <label className="tog"><input type="checkbox" checked={showHidden} onChange={e => setShowHidden(e.target.checked)} /> Hidden controls</label>
@@ -276,12 +347,18 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
             <div className="win-title" onClick={e => { e.stopPropagation(); onSelect(root); }} onDoubleClick={() => { const ev = formEvents.find(x => x.name === 'Load') ?? formEvents[0]; if (ev) onOpenHandler(ev.va); }}>
               {icon ? <img src={icon} alt="" /> : <I.form size={14} color="#fff" />}
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-              <span className="wb" style={{ marginLeft: rtl ? undefined : 'auto', marginRight: rtl ? 'auto' : undefined }}><span>_</span><span>□</span><span>×</span></span>
+              {controlBox && (
+                <span className="wb" style={{ marginLeft: rtl ? undefined : 'auto', marginRight: rtl ? 'auto' : undefined }}>
+                  {borderStyle !== 3 && borderStyle !== 4 && borderStyle !== 5 && minButton && <span>_</span>}
+                  {borderStyle !== 3 && borderStyle !== 4 && borderStyle !== 5 && maxButton && <span>□</span>}
+                  <span>×</span>
+                </span>
+              )}
             </div>
           )}
-          {menus.length > 0 && (
+          {visibleMenus.length > 0 && (
             <div className="win-menu" onClick={e => e.stopPropagation()}>
-              {menus.filter(m => showHidden || m.visible !== false).map(m => (
+              {visibleMenus.map(m => (
                 <span key={keyOf(m)} className={(openMenu === keyOf(m) ? 'open ' : '') + (keyOf(m) === selected ? 'on ' : '') + (m.visible === false ? 'hid' : '')}
                   onClick={() => { setOpenMenu(o => (o === keyOf(m) ? undefined : keyOf(m))); onSelect(m); }}>
                   {accel(m.caption ?? m.name)}

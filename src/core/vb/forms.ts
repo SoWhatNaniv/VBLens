@@ -393,7 +393,10 @@ function decodeProps(r: Reader, c: FormControl, end: number) {
       if (name === 'Enabled') c.enabled = v;
       if (name === 'Checked') c.checked = v;
     } else if (ty === 'Integer') {
-      const v = INT16_PROPS.has(name) ? r.i16() : r.u8();
+      // CheckBox.Value is CheckBoxConstants (1-byte enum: 0=Unchecked, 1=Checked, 2=Grayed),
+      // whereas HScrollBar/VScrollBar Value is a 2-byte signed integer.
+      const isInt16 = INT16_PROPS.has(name) && !(name === 'Value' && tname === 'CheckBox');
+      const v = isInt16 ? r.i16() : r.u8();
       c.props.push({ name, value: String(v), raw: v });
       if (name === 'BorderStyle') c.borderStyle = v;
       if (name === 'Alignment') c.alignment = v;
